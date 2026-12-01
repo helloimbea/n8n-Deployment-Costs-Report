@@ -62,7 +62,7 @@ Served by n8n itself at `/webhook/deploy-cost-admin`:
 - inline editing of contacts and email recipients;
 - full replacement of the contact list from an XLSX, validated (required columns, no duplicate business units) **before** anything is deleted.
 
-![Admin page](docs/admin-page-preview.png)
+![Admin page](admin-page-preview.png)
 
 ## Design decisions
 
