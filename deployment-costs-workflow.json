@@ -1,0 +1,4328 @@
+{
+  "name": "Deployment Costs Report (Portfolio)",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "output": "fields",
+        "fields": [
+          "subject",
+          "receivedDateTime",
+          "hasAttachments"
+        ],
+        "filters": {
+          "custom": "contains(subject,'ERP Export - Deployments') and hasAttachments eq true"
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "type": "n8n-nodes-base.microsoftOutlookTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1136,
+        -560
+      ],
+      "id": "006985f3-2644-4a7b-a9a8-3c872d94c7d2",
+      "name": "ERP Deployments Email Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normally one email per poll. If several ERP exports arrived in the same poll\n// (e.g. after the workflow was paused), keep only the newest one,\n// because the table is fully replaced on every run.\nconst items = $input.all();\nitems.sort((a, b) => Date.parse(b.json.receivedDateTime) - Date.parse(a.json.receivedDateTime));\nreturn [items[0]];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -912,
+        -560
+      ],
+      "id": "fedb5fe5-3e94-4239-8587-27ef1c41530b",
+      "name": "Keep Newest Email"
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_DEPLOYMENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Deployments (ERP export)"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "isNotEmpty"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -688,
+        -720
+      ],
+      "id": "06ac91ce-7882-45f0-98ab-7bb814047910",
+      "name": "Clear Deployments Table"
+    },
+    {
+      "parameters": {
+        "operation": "xls",
+        "binaryPropertyName": "attachment_0",
+        "options": {
+          "rawData": true
+        }
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        -688,
+        -528
+      ],
+      "id": "8b031c8a-c9f5-4f8c-a278-dbc6f8b1e078",
+      "name": "Read Deployments File"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Maps each ERP header (normalized) to the Data Table column\nconst COLUMN_MAP = {\n  engineerid: 'Engineer_ID',\n  fullname: 'Full_Name',\n  workersubgroup: 'Worker_Subgroup',\n  jobtitle: 'Job_Title',\n  subarea: 'Sub_Area',\n  payrollarea: 'Payroll_Area',\n  orgunit: 'Org_Unit',\n  statuscode: 'Status_Code',\n  statusdetail: 'Status_Detail',\n  divisioncode: 'Division_Code',\n  globalid: 'Global_ID',\n  clientsite: 'Client_Site',\n  deploymentstart: 'Deployment_Start',\n  deploymentend: 'Deployment_End',\n  deploymenttype: 'Deployment_Type',\n  sitecoordinator: 'Site_Coordinator',\n  destination: 'Destination',\n  supervisor: 'Supervisor',\n  supervisorarea: 'Supervisor_Area',\n};\nconst TARGET_COLUMNS = Object.values(COLUMN_MAP);\nconst DATE_COLUMNS = ['Deployment_Start', 'Deployment_End'];\n\n// Header match ignores case, spaces, accents and punctuation: \"Engineer ID\" = \"engineer_id\" = \"ENGINEER-ID\"\nconst normalizeHeader = (h) =>\n  String(h).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/gi, '').toLowerCase();\n\nconst cleanText = (v) => {\n  if (v === null || v === undefined) return '';\n  return String(v).replace(/ /g, ' ').replace(/\\s+/g, ' ').trim();\n};\n\nconst pad = (n) => String(n).padStart(2, '0');\n\n// Converts ERP dates (\"31.12.2026\", \"31/12/2026\", \"2026-12-31\", Excel serial 46387) to yyyy-MM-dd\nconst parseDate = (v) => {\n  const s = cleanText(v);\n  if (s === '') return '';\n  let m = s.match(/^(\\d{1,2})[./-](\\d{1,2})[./-](\\d{4})$/);\n  if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`;\n  m = s.match(/^(\\d{4})-(\\d{2})-(\\d{2})/);\n  if (m) return `${m[1]}-${m[2]}-${m[3]}`;\n  if (/^\\d{5}(\\.\\d+)?$/.test(s)) {\n    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(s)) * 86400000);\n    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;\n  }\n  return s; // unknown format: keep the cleaned text\n};\n\nconst output = [];\n\nfor (const item of $input.all()) {\n  const row = {};\n  for (const col of TARGET_COLUMNS) row[col] = '';\n  for (const [key, value] of Object.entries(item.json)) {\n    const col = COLUMN_MAP[normalizeHeader(key)];\n    if (col) row[col] = cleanText(value);\n  }\n\n  // Skip blank lines, repeated header lines and total lines (no engineer ID)\n  if (row.Engineer_ID === '' || row.Engineer_ID.startsWith('*')) continue;\n  if (normalizeHeader(row.Engineer_ID) === 'engineerid') continue;\n\n  for (const col of DATE_COLUMNS) row[col] = parseDate(row[col]);\n\n  // Empty cells go in as null; every column is text\n  for (const col of TARGET_COLUMNS) if (row[col] === '') row[col] = null;\n\n  output.push({ json: row });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -464,
+        -528
+      ],
+      "id": "ed483bef-a8f9-4f7a-b71d-845ea0f93bf9",
+      "name": "Clean Deployment Rows"
+    },
+    {
+      "parameters": {
+        "compare": "selectedFields",
+        "fieldsToCompare": "Engineer_ID",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        -528
+      ],
+      "id": "ae0e0eb8-9e3d-422a-b8d0-e40047696e39",
+      "name": "Remove Duplicate Engineers"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_DEPLOYMENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Deployments (ERP export)"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Engineer_ID": "={{ $json.Engineer_ID }}",
+            "Full_Name": "={{ $json.Full_Name }}",
+            "Worker_Subgroup": "={{ $json.Worker_Subgroup }}",
+            "Job_Title": "={{ $json.Job_Title }}",
+            "Sub_Area": "={{ $json.Sub_Area }}",
+            "Payroll_Area": "={{ $json.Payroll_Area }}",
+            "Org_Unit": "={{ $json.Org_Unit }}",
+            "Status_Code": "={{ $json.Status_Code }}",
+            "Status_Detail": "={{ $json.Status_Detail }}",
+            "Division_Code": "={{ $json.Division_Code }}",
+            "Global_ID": "={{ $json.Global_ID }}",
+            "Client_Site": "={{ $json.Client_Site }}",
+            "Deployment_Start": "={{ $json.Deployment_Start }}",
+            "Deployment_End": "={{ $json.Deployment_End }}",
+            "Deployment_Type": "={{ $json.Deployment_Type }}",
+            "Site_Coordinator": "={{ $json.Site_Coordinator }}",
+            "Destination": "={{ $json.Destination }}",
+            "Supervisor": "={{ $json.Supervisor }}",
+            "Supervisor_Area": "={{ $json.Supervisor_Area }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Engineer_ID",
+              "displayName": "Engineer_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Full_Name",
+              "displayName": "Full_Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Worker_Subgroup",
+              "displayName": "Worker_Subgroup",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Job_Title",
+              "displayName": "Job_Title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Sub_Area",
+              "displayName": "Sub_Area",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Payroll_Area",
+              "displayName": "Payroll_Area",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Org_Unit",
+              "displayName": "Org_Unit",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Status_Code",
+              "displayName": "Status_Code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Status_Detail",
+              "displayName": "Status_Detail",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Division_Code",
+              "displayName": "Division_Code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Global_ID",
+              "displayName": "Global_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Client_Site",
+              "displayName": "Client_Site",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Deployment_Start",
+              "displayName": "Deployment_Start",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Deployment_End",
+              "displayName": "Deployment_End",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Deployment_Type",
+              "displayName": "Deployment_Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Site_Coordinator",
+              "displayName": "Site_Coordinator",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Destination",
+              "displayName": "Destination",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Supervisor",
+              "displayName": "Supervisor",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Supervisor_Area",
+              "displayName": "Supervisor_Area",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "optimizeBulk": true
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -16,
+        -528
+      ],
+      "id": "b1a0bf5c-7649-43a6-822c-aa60c44a64bb",
+      "name": "Insert Deployments"
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "output": "fields",
+        "fields": [
+          "subject",
+          "receivedDateTime",
+          "hasAttachments"
+        ],
+        "filters": {
+          "custom": "contains(subject,'ERP Export - Cost Lines') and hasAttachments eq true"
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "type": "n8n-nodes-base.microsoftOutlookTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1136,
+        -96
+      ],
+      "id": "12722c3c-7b6b-40c0-b59d-6bfb7e861640",
+      "name": "ERP Cost Lines Email Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normally one email per poll. If several ERP exports arrived in the same poll\n// (e.g. after the workflow was paused), keep only the newest one,\n// because the table is fully replaced on every run.\nconst items = $input.all();\nitems.sort((a, b) => Date.parse(b.json.receivedDateTime) - Date.parse(a.json.receivedDateTime));\nreturn [items[0]];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -912,
+        -96
+      ],
+      "id": "7bd7dbe6-30ba-47ae-81d5-ef9e1d8adecd",
+      "name": "Keep Newest Email (Cost Lines)"
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_COST_LINES_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Cost Lines (ERP export)"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "isNotEmpty"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -688,
+        -256
+      ],
+      "id": "7907ee03-0002-42b0-8b5e-8498201afdaf",
+      "name": "Clear Cost Lines Table"
+    },
+    {
+      "parameters": {
+        "operation": "xls",
+        "binaryPropertyName": "attachment_0",
+        "options": {
+          "rawData": true
+        }
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        -688,
+        -64
+      ],
+      "id": "2c8a6092-92ae-4758-95e1-a7de8155fddf",
+      "name": "Read Cost Lines File"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Maps each ERP header (normalized) to the Data Table column\nconst COLUMN_MAP = {\n  engineerid: 'Engineer_ID',\n  costcode: 'Cost_Code',\n  costdescription: 'Cost_Description',\n  fullname: 'Full_Name',\n  amount: 'Amount',\n  quantity: 'Quantity',\n  periodstart: 'Period_Start',\n  periodend: 'Period_End',\n  costcenter: 'Cost_Center',\n  workergroup: 'Worker_Group',\n  paymentdate: 'Payment_Date',\n  payrollarea: 'Payroll_Area',\n  businessunit: 'Business_Unit',\n  workersubgroup: 'Worker_Subgroup',\n  description: 'Description',\n  accountcode: 'Account_Code',\n  accountdescription: 'Account_Description',\n  unit: 'Unit',\n  accounttype: 'Account_Type',\n  glaccount: 'GL_Account',\n  glaccount2: 'GL_Account_2',\n  recordstatus: 'Record_Status',\n  postingperiod: 'Posting_Period',\n  companycode: 'Company_Code',\n  reason: 'Reason',\n};\nconst TARGET_COLUMNS = Object.values(COLUMN_MAP);\n\n// Header match ignores case, spaces, accents and punctuation: \"Engineer ID\" = \"engineer_id\" = \"ENGINEER-ID\"\nconst normalizeHeader = (h) =>\n  String(h).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/gi, '').toLowerCase();\n\nconst cleanText = (v) => {\n  if (v === null || v === undefined) return '';\n  return String(v).replace(/ /g, ' ').replace(/\\s+/g, ' ').trim();\n};\n\n// Needs \"Read Raw Data\" on in the Extract node, otherwise \"988,07\" is read as 98807.\n// Accepts both locales and ERP sign styles: \"7 221,17\", \"1.234,56-\", \"1,234.56\", \"$ 10.00\", \"(10,00)\"\nconst parseAmount = (v) => {\n  if (typeof v === 'number') return Math.round(v * 100) / 100;\n  const raw = String(v ?? '');\n  let s = raw.replace(/[^0-9.,]/g, '');\n  if (s === '') return null;\n  const neg = /-/.test(raw) || /\\(.*\\)/.test(raw);\n  const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');\n  if (lc > -1 && ld > -1) s = lc > ld ? s.replace(/\\./g, '').replace(',', '.') : s.replace(/,/g, '');\n  else if (lc > -1) s = s.split(',').length > 2 ? s.replace(/,/g, '') : s.replace(',', '.');\n  else if (s.split('.').length > 2) s = s.replace(/\\./g, '');\n  const n = Number(s);\n  if (isNaN(n)) return null;\n  return Math.round((neg ? -n : n) * 100) / 100;\n};\n\nconst output = [];\n\nfor (const item of $input.all()) {\n  const row = {};\n  for (const col of TARGET_COLUMNS) row[col] = '';\n  for (const [key, value] of Object.entries(item.json)) {\n    const col = COLUMN_MAP[normalizeHeader(key)];\n    if (col) row[col] = cleanText(value);\n  }\n\n  // Skip blank lines, repeated header lines and total lines (only an amount, nothing else)\n  const filled = TARGET_COLUMNS.filter((c) => row[c] !== '');\n  if (filled.length === 0) continue;\n  if (normalizeHeader(row.Amount) === 'amount' || normalizeHeader(row.Engineer_ID) === 'engineerid') continue;\n  if (filled.length === 1 && filled[0] === 'Amount') continue;\n  if (String(row.Cost_Code).startsWith('*')) continue; // ERP subtotal line\n\n  row.Amount = parseAmount(row.Amount);\n\n  // Empty cells go in as null; Amount is the only number, everything else is text\n  for (const col of TARGET_COLUMNS) if (row[col] === '') row[col] = null;\n\n  output.push({ json: row });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -464,
+        -64
+      ],
+      "id": "15c43413-745e-460e-83b9-c03dbff6269d",
+      "name": "Clean Cost Rows"
+    },
+    {
+      "parameters": {
+        "compare": "selectedFields",
+        "fieldsToCompare": "Engineer_ID, Cost_Code, Cost_Description, Period_Start",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        -64
+      ],
+      "id": "c3c8ae2c-9359-43c5-aee2-667e65b34e27",
+      "name": "Remove Duplicate Cost Lines"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_COST_LINES_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Cost Lines (ERP export)"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Engineer_ID": "={{ $json.Engineer_ID }}",
+            "Cost_Code": "={{ $json.Cost_Code }}",
+            "Cost_Description": "={{ $json.Cost_Description }}",
+            "Full_Name": "={{ $json.Full_Name }}",
+            "Amount": "={{ $json.Amount }}",
+            "Quantity": "={{ $json.Quantity }}",
+            "Period_Start": "={{ $json.Period_Start }}",
+            "Period_End": "={{ $json.Period_End }}",
+            "Cost_Center": "={{ $json.Cost_Center }}",
+            "Worker_Group": "={{ $json.Worker_Group }}",
+            "Payment_Date": "={{ $json.Payment_Date }}",
+            "Payroll_Area": "={{ $json.Payroll_Area }}",
+            "Business_Unit": "={{ $json.Business_Unit }}",
+            "Worker_Subgroup": "={{ $json.Worker_Subgroup }}",
+            "Description": "={{ $json.Description }}",
+            "Account_Code": "={{ $json.Account_Code }}",
+            "Account_Description": "={{ $json.Account_Description }}",
+            "Unit": "={{ $json.Unit }}",
+            "Account_Type": "={{ $json.Account_Type }}",
+            "GL_Account": "={{ $json.GL_Account }}",
+            "GL_Account_2": "={{ $json.GL_Account_2 }}",
+            "Record_Status": "={{ $json.Record_Status }}",
+            "Posting_Period": "={{ $json.Posting_Period }}",
+            "Company_Code": "={{ $json.Company_Code }}",
+            "Reason": "={{ $json.Reason }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Engineer_ID",
+              "displayName": "Engineer_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Cost_Code",
+              "displayName": "Cost_Code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Cost_Description",
+              "displayName": "Cost_Description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Full_Name",
+              "displayName": "Full_Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Amount",
+              "displayName": "Amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Quantity",
+              "displayName": "Quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Period_Start",
+              "displayName": "Period_Start",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Period_End",
+              "displayName": "Period_End",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Cost_Center",
+              "displayName": "Cost_Center",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Worker_Group",
+              "displayName": "Worker_Group",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Payment_Date",
+              "displayName": "Payment_Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Payroll_Area",
+              "displayName": "Payroll_Area",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Business_Unit",
+              "displayName": "Business_Unit",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Worker_Subgroup",
+              "displayName": "Worker_Subgroup",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Description",
+              "displayName": "Description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Account_Code",
+              "displayName": "Account_Code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Account_Description",
+              "displayName": "Account_Description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Unit",
+              "displayName": "Unit",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Account_Type",
+              "displayName": "Account_Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "GL_Account",
+              "displayName": "GL_Account",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "GL_Account_2",
+              "displayName": "GL_Account_2",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Record_Status",
+              "displayName": "Record_Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Posting_Period",
+              "displayName": "Posting_Period",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Company_Code",
+              "displayName": "Company_Code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Reason",
+              "displayName": "Reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "optimizeBulk": true
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -16,
+        -64
+      ],
+      "id": "42a363be-fcfa-41fb-8cff-6aa4e727e5f8",
+      "name": "Insert Cost Lines"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "months",
+              "triggerAtDayOfMonth": 3,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -1136,
+        736
+      ],
+      "id": "bfec3419-64d3-4ab5-95e0-323f765716db",
+      "name": "Monthly Schedule (Day 3, 08:00)"
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "output": "fields",
+        "fields": [
+          "subject",
+          "from",
+          "receivedDateTime"
+        ],
+        "filters": {
+          "custom": "contains(subject,'n8n Run - Deployment Costs')"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.microsoftOutlookTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1136,
+        1104
+      ],
+      "id": "71577b97-3301-404e-a167-c1c00e577067",
+      "name": "Manual Run Email Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_DEPLOYMENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Deployments (ERP export)"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -848,
+        816
+      ],
+      "id": "0a778d54-b3cd-4ede-bc2e-6bef5776cd63",
+      "name": "Get Deployments (Freshness)",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_COST_LINES_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Cost Lines (ERP export)"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -848,
+        992
+      ],
+      "id": "ab9ab12c-0d35-43b9-a4d4-189b62586b06",
+      "name": "Get Cost Lines (Freshness)",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json.from?.emailAddress?.address ?? $json.from }}",
+        "subject": "Run request received - Deployment Costs",
+        "bodyContent": "=<div style=\"font-family:Segoe UI,Arial,sans-serif;color:#1d2230;font-size:15px;line-height:1.5;max-width:620px\">\n  <h2 style=\"font-size:20px;margin:0 0 12px\">Run request received</h2>\n  <p>The Deployment Costs workflow is checking that both ERP exports were loaded today.</p>\n  <ul style=\"padding-left:20px\">\n    <li>If they were, the reports go out to the usual recipients in a few minutes.</li>\n    <li>If one is missing, you will receive a failure email saying which one.</li>\n  </ul>\n  <p style=\"color:#5d6475;font-size:13px;margin:0\">This is an automated message. No reply is needed.</p>\n</div>",
+        "additionalFields": {
+          "bodyContentType": "html"
+        }
+      },
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        -848,
+        1200
+      ],
+      "id": "0aad536b-d50c-4d43-8d96-c82848631a4f",
+      "name": "Send Run Acknowledgement"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -624,
+        928
+      ],
+      "id": "8702c229-5a23-43fd-84a5-0f9adae44489",
+      "name": "Wait for Both Tables"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Both ERP exports must have landed today, otherwise the report would mix old and new data.\n// The Merge before this node guarantees both Data Table reads have finished.\nconst fmt = (d) => new Intl.DateTimeFormat('en-CA', {\n  timeZone: $env.GENERIC_TIMEZONE || 'America/Sao_Paulo',\n  year: 'numeric', month: '2-digit', day: '2-digit',\n}).format(d);\n\nconst today = fmt(new Date());\nconst loadedToday = (items) => items.some((i) => i.json.createdAt && fmt(new Date(i.json.createdAt)) === today);\n\nconst deploymentsToday = loadedToday($('Get Deployments (Freshness)').all());\nconst costLinesToday = loadedToday($('Get Cost Lines (Freshness)').all());\n\nreturn [{ json: { ok: deploymentsToday && costLinesToday, deploymentsToday, costLinesToday, checkedDate: today } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        928
+      ],
+      "id": "b04e4577-9f18-4c46-b9da-4f36157ce1e7",
+      "name": "Check Tables Updated Today"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "97467363-104b-4874-b523-bd77f31d42e2",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -272,
+        928
+      ],
+      "id": "cb6d2399-997a-443c-951f-3a3c07981c59",
+      "name": "Tables Updated Today?"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_RECIPIENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Email Recipients"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "Email_Type",
+              "keyValue": "Processing Failure"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        16,
+        1168
+      ],
+      "id": "4844ab81-51e1-4b2c-8d40-295d78358e75",
+      "name": "Get Failure Recipients",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json.Recipients }}",
+        "subject": "Action needed: Deployment Cost Report not sent",
+        "bodyContent": "=<div style=\"font-family:Segoe UI,Arial,sans-serif;color:#1d2230;font-size:15px;line-height:1.5;max-width:620px\">\n  <h2 style=\"font-size:20px;margin:0 0 12px;color:#b42318\">The monthly deployment cost report was not sent</h2>\n  <p>The workflow runs on day 3 of each month and only builds the report when <b>both</b> ERP exports were loaded the same day. This run found:</p>\n  <table style=\"border-collapse:collapse;margin:12px 0 18px;font-size:14px\">\n    <tr><td style=\"padding:6px 12px;border:1px solid #dfe2e8\"><b>Deployments</b> (ERP Export - Deployments)</td>\n        <td style=\"padding:6px 12px;border:1px solid #dfe2e8\">{{ $('Check Tables Updated Today').first().json.deploymentsToday ? 'Loaded today' : 'NOT loaded today' }}</td></tr>\n    <tr><td style=\"padding:6px 12px;border:1px solid #dfe2e8\"><b>Cost Lines</b> (ERP Export - Cost Lines)</td>\n        <td style=\"padding:6px 12px;border:1px solid #dfe2e8\">{{ $('Check Tables Updated Today').first().json.costLinesToday ? 'Loaded today' : 'NOT loaded today' }}</td></tr>\n  </table>\n  <p style=\"margin:0 0 6px\"><b>How to fix it</b></p>\n  <ol style=\"margin:0 0 18px;padding-left:20px\">\n    <li>Check in the ERP that the missing export job ran and emailed its file to automation@northwind.example.</li>\n    <li>Re-run the export if needed. The workflow loads it within a minute of the email arriving.</li>\n    <li>Send any email to automation@northwind.example with the subject <b>n8n Run - Deployment Costs</b> to start the report again.</li>\n  </ol>\n  <p style=\"color:#5d6475;font-size:13px;margin:0\">Checked on {{ $('Check Tables Updated Today').first().json.checkedDate }}. This is an automated message from the Deployment Costs workflow.</p>\n</div>",
+        "additionalFields": {
+          "bodyContentType": "html"
+        }
+      },
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        256,
+        1168
+      ],
+      "id": "a6fc4e77-9c94-42a2-a27b-87a5cea32c4a",
+      "name": "Send Failure Alert"
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_FINAL_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Deployment Cost Report"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "isNotEmpty"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        784
+      ],
+      "id": "81a8c8c1-11a2-4fee-af19-2cfb4a69ff7b",
+      "name": "Clear Final Table",
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_COST_LINES_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Cost Lines (ERP export)"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        256,
+        688
+      ],
+      "id": "6cb38aca-c0d2-4624-8160-f19bceb769b4",
+      "name": "Load Cost Lines",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_DEPLOYMENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Deployments (ERP export)"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        256,
+        864
+      ],
+      "id": "7a906b4e-d0ad-4d94-8d83-66d294c9fd07",
+      "name": "Load Deployments",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "fieldsToMatchString": "Engineer_ID",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        544,
+        784
+      ],
+      "id": "99617b61-eca2-4f19-8143-16d0ef27e643",
+      "name": "Join by Engineer ID"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_BU_CONTACTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "BU Contacts"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        848,
+        688
+      ],
+      "id": "3b4a88ac-2b59-402e-bfcd-5c7b25cb4bdd",
+      "name": "Load BU Contacts",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "advanced": true,
+        "mergeByFields": {
+          "values": [
+            {
+              "field1": "BU_Code",
+              "field2": "Business_Unit"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1104,
+        784
+      ],
+      "id": "05363d7a-808d-46d2-8fc1-78b1a11bfe5c",
+      "name": "Join by Business Unit"
+    },
+    {
+      "parameters": {
+        "jsCode": "// BU 4100 is shared by two cost owners and lists both as \"First Contact / Second Contact\".\n// Rule 1: rows from the RD division go to the first contact.\n// Rule 2: every other BU 4100 row goes to the second contact.\n// Any other BU keeps its contact unchanged.\nconst SHARED_BU = '4100';\nconst FIRST_CONTACT_DIVISION = 'RD';\n\nreturn $input.all().map((item) => {\n  const row = item.json;\n  const division = String(row.Division_Code || '').trim().toUpperCase();\n  const bu = String(row.BU_Code || '').trim();\n  const parts = String(row.Contact || '').split('/').map((p) => p.trim()).filter(Boolean);\n\n  if (bu === SHARED_BU && parts.length === 2) {\n    row.Contact = division === FIRST_CONTACT_DIVISION ? parts[0] : parts[1];\n  }\n  return item;\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        784
+      ],
+      "id": "31c776fe-a55c-4936-b574-d7b613fb9c60",
+      "name": "Apply BU 4100 Contact Rule"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_FINAL_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Deployment Cost Report"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Contact": "={{ $json.Contact }}",
+            "BU_Label": "={{ $json.BU_Label }}",
+            "Global_ID": "={{ $json.Global_ID }}",
+            "Destination": "={{ $json.Destination }}",
+            "Site_Coordinator": "={{ $json.Site_Coordinator }}",
+            "Division_Code": "={{ $json.Division_Code }}",
+            "Client_Site": "={{ $json.Client_Site }}",
+            "Full_Name": "={{ $json.Full_Name }}",
+            "Cost_Description": "={{ $json.Cost_Description }}",
+            "Amount": "={{ $json.Amount }}",
+            "Deployment_Start": "={{ $json.Deployment_Start }}",
+            "Deployment_End": "={{ $json.Deployment_End }}",
+            "Deployment_Type": "={{ $json.Deployment_Type }}",
+            "Supervisor": "={{ $json.Supervisor }}",
+            "Supervisor_Area": "={{ $json.Supervisor_Area }}",
+            "Cost_Center": "={{ $json.Cost_Center }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Contact",
+              "displayName": "Contact",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "BU_Label",
+              "displayName": "BU_Label",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Global_ID",
+              "displayName": "Global_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Destination",
+              "displayName": "Destination",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Site_Coordinator",
+              "displayName": "Site_Coordinator",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Division_Code",
+              "displayName": "Division_Code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Client_Site",
+              "displayName": "Client_Site",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Full_Name",
+              "displayName": "Full_Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Cost_Description",
+              "displayName": "Cost_Description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Amount",
+              "displayName": "Amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Deployment_Start",
+              "displayName": "Deployment_Start",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Deployment_End",
+              "displayName": "Deployment_End",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Deployment_Type",
+              "displayName": "Deployment_Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Supervisor",
+              "displayName": "Supervisor",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Supervisor_Area",
+              "displayName": "Supervisor_Area",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Cost_Center",
+              "displayName": "Cost_Center",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "optimizeBulk": true
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1552,
+        784
+      ],
+      "id": "c3687cea-fab1-406a-a132-ef695b786c08",
+      "name": "Insert Final Table"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Data Table system columns are not part of the report\nreturn $input.all().map((item) => ({\n  json: Object.fromEntries(\n    Object.entries(item.json).filter(([key]) => !['id', 'createdAt', 'updatedAt'].includes(key))\n  ),\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        352
+      ],
+      "id": "436afa19-0d68-48c0-a180-0493d58ec165",
+      "name": "Strip Metadata (Global Report)"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "Global_Report",
+        "options": {
+          "fileName": "Global_Report.xlsx",
+          "headerRow": true
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        352
+      ],
+      "id": "81b1108a-77e5-41f8-9c9c-88ed5b47af07",
+      "name": "Create Global Report XLSX"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_RECIPIENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Email Recipients"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "Email_Type",
+              "keyValue": "Global Report"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        576
+      ],
+      "id": "443cb8af-2bf2-48e9-9c78-d704dd7c6dfa",
+      "name": "Get Global Report Recipients",
+      "executeOnce": true
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        2176,
+        464
+      ],
+      "id": "cb6378dc-801b-468f-9392-d8f555f57f2b",
+      "name": "Sync Global Report"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"a@x.com; b@x.com\" or \"a@x.com, b@x.com\" -> one comma-separated, de-duplicated list\nconst recipientsFrom = (items) => [...new Set(\n  items.flatMap((i) => String(i.json.Recipients || '').split(/[;,]/)).map((e) => e.trim()).filter(Boolean)\n)];\n\nconst file = $('Create Global Report XLSX').first();\nconst to = recipientsFrom($('Get Global Report Recipients').all());\n\nif (!file?.binary?.Global_Report) throw new Error('The global report file was not created.');\nif (!to.length) throw new Error('No recipients set for \"Global Report\". Add them on the admin page.');\n\nreturn [{ json: { Recipients: to.join(', ') }, binary: file.binary }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2336,
+        464
+      ],
+      "id": "c3965cdb-1976-479f-8ef6-23fcb2fc97ed",
+      "name": "Build Global Report Email"
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json.Recipients }}",
+        "subject": "=Deployment Cost Report - {{ $now.minus({ months: 1 }).toFormat(\"MMMM yyyy\") }}",
+        "bodyContent": "=<div style=\"font-family:Segoe UI,Arial,sans-serif;color:#1d2230;font-size:15px;line-height:1.5\">\n<p>Hello,</p>\n<p>Attached is this month's <b>Deployment Cost Report</b> with every engineer on deployment and their cost lines. Filter by <b>Contact</b> or <b>BU Label</b> to see your area.</p>\n<p>Kind regards,<br>People Operations Automation</p>\n</div>",
+        "additionalFields": {
+          "bodyContentType": "html",
+          "attachments": {
+            "attachments": [
+              {
+                "binaryPropertyName": "Global_Report"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        2512,
+        464
+      ],
+      "id": "d663c779-0752-41b9-9830-49736ee112c9",
+      "name": "Send Global Report"
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_QUEUE_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Contact Queue"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "Contact",
+              "keyValue": "={{ $json.Contact }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Contact": "={{ $json.Contact }}"
+          },
+          "matchingColumns": [
+            "Contact"
+          ],
+          "schema": [
+            {
+              "id": "Contact",
+              "displayName": "Contact",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1840,
+        928
+      ],
+      "id": "0aa8162a-e7fb-4734-9434-94f99164b5a1",
+      "name": "Queue Unique Contacts"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_QUEUE_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Contact Queue"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2016,
+        928
+      ],
+      "id": "8a65bce6-6688-4137-a5a8-88239b9bfd1b",
+      "name": "Get Contact Queue",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2192,
+        928
+      ],
+      "id": "d0f9ba41-2ddc-42bc-b6a1-30b59c81acbf",
+      "name": "Loop Over Contacts"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        2336,
+        1392
+      ],
+      "id": "a3a88ceb-8d0b-4abd-89f2-4029c0b61e24",
+      "name": "Take One Contact"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_FINAL_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Deployment Cost Report"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "Contact",
+              "keyValue": "={{ $json.Contact }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2512,
+        1392
+      ],
+      "id": "28e909c2-9ab1-449a-b930-d2c3510779e9",
+      "name": "Get Rows for Contact"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Data Table system columns are not part of the report\nreturn $input.all().map((item) => ({\n  json: Object.fromEntries(\n    Object.entries(item.json).filter(([key]) => !['id', 'createdAt', 'updatedAt'].includes(key))\n  ),\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2672,
+        1392
+      ],
+      "id": "c395df6e-8618-4195-958e-128b720f9645",
+      "name": "Strip Metadata (Contact File)"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "headerRow": true
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        2832,
+        1392
+      ],
+      "id": "07a90c1f-c585-4d71-b121-b2bda15f5276",
+      "name": "Create Contact XLSX"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Name the attachment after the contact, e.g. \"Alex Morgan - Deployment Costs.xlsx\"\nconst contact = $('Get Rows for Contact').first().json.Contact;\n\nreturn $input.all().map((item) => {\n  const key = Object.keys(item.binary ?? {})[0];\n  if (!key) throw new Error('No file found to rename.');\n  const original = item.binary[key].fileName || '';\n  const ext = original.includes('.') ? '.' + original.split('.').pop() : '.xlsx';\n  item.binary[key].fileName = `${contact} - Deployment Costs${ext}`;\n  return item;\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3392,
+        1392
+      ],
+      "id": "2b2a1a01-3e28-4ae2-ba96-281651f0cc84",
+      "name": "Rename Contact File"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_RECIPIENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Email Recipients"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "Email_Type",
+              "keyValue": "Report per Contact"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3168,
+        1520
+      ],
+      "id": "a5a4dd7c-8910-4454-b78f-58dd229f0ee6",
+      "name": "Get Contact Report Recipients",
+      "executeOnce": true
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        3600,
+        1504
+      ],
+      "id": "e0fd6b0d-6027-4a9c-8c46-79c650d4499a",
+      "name": "Sync Contact Report"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"a@x.com; b@x.com\" or \"a@x.com, b@x.com\" -> one comma-separated, de-duplicated list\nconst recipientsFrom = (items) => [...new Set(\n  items.flatMap((i) => String(i.json.Recipients || '').split(/[;,]/)).map((e) => e.trim()).filter(Boolean)\n)];\n\nconst file = $('Rename Contact File').first();\nconst to = recipientsFrom($('Get Contact Report Recipients').all());\nconst contact = $('Get Rows for Contact').first().json.Contact;\n\nif (!file?.binary) throw new Error(`The file for ${contact} was not created.`);\nif (!to.length) throw new Error('No recipients set for \"Report per Contact\". Add them on the admin page.');\n\nreturn [{ json: { Recipients: to.join(', '), Contact: contact }, binary: file.binary }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3744,
+        1504
+      ],
+      "id": "ecf64e73-90bc-46c2-b068-d30e0d49e51d",
+      "name": "Build Contact Report Email"
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json.Recipients }}",
+        "subject": "=Deployment Costs - {{ $json.Contact }}",
+        "bodyContent": "=<div style=\"font-family:Segoe UI,Arial,sans-serif;color:#1d2230;font-size:15px;line-height:1.5\">\n<p>Hello,</p>\n<p>Attached are this month's deployment costs for <b>{{ $json.Contact }}</b>. It covers every business unit linked to you in the BU contact list.</p>\n<p>Kind regards,<br>People Operations Automation</p>\n</div>",
+        "additionalFields": {
+          "bodyContentType": "html",
+          "attachments": {
+            "attachments": [
+              {
+                "binaryPropertyName": "data"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        3904,
+        1504
+      ],
+      "id": "b5d34639-373e-4222-93d7-5dff21e4b723",
+      "name": "Send Contact Report",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_QUEUE_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Contact Queue"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "Contact",
+              "keyValue": "={{ $('Get Rows for Contact').first().json.Contact }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        4064,
+        1504
+      ],
+      "id": "95e347ab-cce1-474b-986c-dc1fb25603d8",
+      "name": "Dequeue Contact",
+      "executeOnce": true
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        2432,
+        912
+      ],
+      "id": "6474355a-5d0b-4eb0-8dc5-1a5be707571b",
+      "name": "Start Source Data Export"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_BU_CONTACTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "BU Contacts"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3056,
+        416
+      ],
+      "id": "7317cb70-f99b-4ef8-b4ee-1ad7028775e1",
+      "name": "Export BU Contacts"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Data Table system columns are not part of the report\nreturn $input.all().map((item) => ({\n  json: Object.fromEntries(\n    Object.entries(item.json).filter(([key]) => !['id', 'createdAt', 'updatedAt'].includes(key))\n  ),\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        416
+      ],
+      "id": "9d98fda5-abe9-4e89-ba72-40e8eb291733",
+      "name": "Strip Metadata (BU Contacts)"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "Contacts",
+        "options": {
+          "fileName": "Contacts.xlsx",
+          "headerRow": true
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        3424,
+        416
+      ],
+      "id": "1e4e78b9-e14e-4fa9-a705-70b5ff7398fc",
+      "name": "Contacts XLSX"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_DEPLOYMENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Deployments (ERP export)"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3056,
+        624
+      ],
+      "id": "e71f92d1-6f0f-4454-85c8-295189229824",
+      "name": "Export Deployments"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Data Table system columns are not part of the report\nreturn $input.all().map((item) => ({\n  json: Object.fromEntries(\n    Object.entries(item.json).filter(([key]) => !['id', 'createdAt', 'updatedAt'].includes(key))\n  ),\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        624
+      ],
+      "id": "f6d39f4c-2cf8-44f8-889c-98d4010b4807",
+      "name": "Strip Metadata (Deployments)"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "Deployments",
+        "options": {
+          "fileName": "Deployments.xlsx",
+          "headerRow": true
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        3424,
+        624
+      ],
+      "id": "3beb9b29-c0c9-43b4-a7d7-f97104535f91",
+      "name": "Deployments XLSX"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_COST_LINES_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Cost Lines (ERP export)"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3056,
+        848
+      ],
+      "id": "9b8f9a43-56bc-43ba-bedc-694e2a2656a6",
+      "name": "Export Cost Lines"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Data Table system columns are not part of the report\nreturn $input.all().map((item) => ({\n  json: Object.fromEntries(\n    Object.entries(item.json).filter(([key]) => !['id', 'createdAt', 'updatedAt'].includes(key))\n  ),\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3240,
+        848
+      ],
+      "id": "3561b931-26c5-4dcc-a3d4-ec058fc23065",
+      "name": "Strip Metadata (Cost Lines)"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "Cost_Lines",
+        "options": {
+          "fileName": "Cost_Lines.xlsx",
+          "headerRow": true
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        3424,
+        848
+      ],
+      "id": "2a1a4057-e433-45ae-9d0f-744fbe4948ef",
+      "name": "Cost Lines XLSX"
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        3600,
+        608
+      ],
+      "id": "3e889049-605c-48ee-baf8-d76f8414c338",
+      "name": "Wait for All Files"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Waits for the three XLSX exports and keeps them on one item\nconst merged = { json: {}, binary: {} };\nfor (const item of $input.all()) if (item.binary) Object.assign(merged.binary, item.binary);\nreturn [merged];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3776,
+        528
+      ],
+      "id": "9bd4e7a0-4070-4f36-9b67-8cdce3009c81",
+      "name": "Combine Files"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_RECIPIENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Email Recipients"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "Email_Type",
+              "keyValue": "Source Data Report"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3792,
+        720
+      ],
+      "id": "98ec42b2-38c7-4d87-ae99-461fac2036a4",
+      "name": "Get Source Data Recipients",
+      "executeOnce": true
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        4000,
+        624
+      ],
+      "id": "bfab167d-1a8f-40c3-9fc5-2a40d5b2f9ce",
+      "name": "Sync Source Data Report"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"a@x.com; b@x.com\" or \"a@x.com, b@x.com\" -> one comma-separated, de-duplicated list\nconst recipientsFrom = (items) => [...new Set(\n  items.flatMap((i) => String(i.json.Recipients || '').split(/[;,]/)).map((e) => e.trim()).filter(Boolean)\n)];\n\n// Collect the three exports from the Merge into one item with three attachments\nconst binary = {};\nfor (const item of $input.all()) if (item.binary) Object.assign(binary, item.binary);\n\nconst expected = ['Contacts', 'Deployments', 'Cost_Lines'];\nconst missing = expected.filter((k) => !binary[k]);\nif (missing.length) throw new Error(`Missing attachment(s): ${missing.join(', ')}`);\n\nconst to = recipientsFrom($('Get Source Data Recipients').all());\nif (!to.length) throw new Error('No recipients set for \"Source Data Report\". Add them on the admin page.');\n\nreturn [{ json: { Recipients: to.join(', ') }, binary }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4160,
+        624
+      ],
+      "id": "938607e0-b73e-45a0-8594-23afa3c01177",
+      "name": "Build Source Data Email"
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json.Recipients }}",
+        "subject": "Deployment Cost Report - source data",
+        "bodyContent": "=<div style=\"font-family:Segoe UI,Arial,sans-serif;color:#1d2230;font-size:15px;line-height:1.5\">\n<p>Hello,</p>\n<p>Attached are the source tables used to build this month's Deployment Cost Report:</p>\n<ul>\n<li><b>Contacts.xlsx</b>: BU contact list, maintained on the admin page.</li>\n<li><b>Deployments.xlsx</b>: engineers on deployment, loaded automatically from the ERP.</li>\n<li><b>Cost_Lines.xlsx</b>: cost lines per engineer, loaded automatically from the ERP.</li>\n</ul>\n<p>Kind regards,<br>People Operations Automation</p>\n</div>",
+        "additionalFields": {
+          "bodyContentType": "html",
+          "attachments": {
+            "attachments": [
+              {
+                "binaryPropertyName": "Contacts"
+              },
+              {
+                "binaryPropertyName": "Deployments"
+              },
+              {
+                "binaryPropertyName": "Cost_Lines"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        4352,
+        624
+      ],
+      "id": "a7e518fd-d339-4e6b-82d5-c6f5bc9809fa",
+      "name": "Send Source Data Report"
+    },
+    {
+      "parameters": {
+        "path": "deploy-cost-admin",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1152,
+        1936
+      ],
+      "id": "2ed6fe73-2323-4fed-9052-a44889f43b99",
+      "name": "Admin Page (GET)",
+      "webhookId": "829fafa1-bb3b-496b-9846-ebb75c0cda1f"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_BU_CONTACTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "BU Contacts"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -896,
+        1776
+      ],
+      "id": "d4c81550-2976-4d4a-9156-902bbb538991",
+      "name": "Get BU Contacts (Admin)"
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "contacts",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        -656,
+        1776
+      ],
+      "id": "a20b4a02-0b24-42d5-894f-f2f8d05a97e1",
+      "name": "Aggregate Contacts"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_RECIPIENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Email Recipients"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -896,
+        2080
+      ],
+      "id": "fcd3812e-5308-4979-a73d-0a222e4ffaec",
+      "name": "Get Recipients (Admin)"
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "recipients",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        -656,
+        2080
+      ],
+      "id": "60844531-7f67-40af-afe4-9701fd9f8c06",
+      "name": "Aggregate Recipients"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        -400,
+        1936
+      ],
+      "id": "26beb98e-b1dd-4ba6-b976-9e23a14ef1e4",
+      "name": "Combine Admin Data"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds the admin page served by the \"Admin Page (GET)\" webhook.\n// Current BU contacts and email recipients are embedded so the page opens with data,\n// but nothing can be saved without logging in (Login (POST) creates a 30-minute session).\nconst contacts = $('Aggregate Contacts').first().json.contacts || [];\nconst recipients = $('Aggregate Recipients').first().json.recipients || [];\n\nconst strip = (r) => Object.fromEntries(\n  Object.entries(r).filter(([k]) => !['id', 'createdAt', 'updatedAt'].includes(k))\n);\n\n// Escape \"<\" so a value can never close the <script> tag it is embedded in\nconst data = JSON.stringify({\n  contacts: contacts.map(strip),\n  recipients: recipients.map(strip),\n}).replace(/</g, '\\\\u003c');\n\nconst PAGE = String.raw`<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Deployment Costs Admin</title>\n<style>\n:root {\n  --bg: #f5f6f8; --card: #ffffff; --text: #1d2230; --muted: #5d6475;\n  --line: #dfe2e8; --accent: #2457d6; --accent-dark: #1b44a8;\n  --ok-bg: #e8f5ec; --ok: #1e7a3c; --err-bg: #fdecec; --err: #b42318;\n}\n* { box-sizing: border-box; }\nbody { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--text);\n  font: 15px/1.5 system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif; }\n.wrap { max-width: 960px; margin: 0 auto; }\nheader { margin-bottom: 24px; }\nheader h1 { font-size: 24px; margin: 0 0 4px; }\nheader p { margin: 0; color: var(--muted); }\n.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 24px; margin-bottom: 16px; }\n.card h2 { font-size: 18px; margin: 0 0 4px; }\n.card .hint { color: var(--muted); margin: 0 0 16px; font-size: 14px; }\nlabel { display: block; font-size: 13px; font-weight: 600; margin: 0 0 6px; }\ninput[type=text], input[type=password], input[type=file] { width: 100%; padding: 10px 12px;\n  border: 1px solid var(--line); border-radius: 6px; font: inherit; background: #fff; }\ninput:focus { outline: 2px solid var(--accent); outline-offset: 1px; }\n.field { margin-bottom: 16px; }\nbutton { border: 0; border-radius: 6px; padding: 10px 18px; font: inherit; font-weight: 600;\n  background: var(--accent); color: #fff; cursor: pointer; }\nbutton:hover:not(:disabled) { background: var(--accent-dark); }\nbutton:disabled { opacity: .6; cursor: wait; }\nbutton.ghost { background: transparent; color: var(--accent); padding: 8px 12px; }\n.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; }\n.tabs button { background: none; color: var(--muted); border-radius: 0; border-bottom: 2px solid transparent; white-space: nowrap; }\n.tabs button[aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); }\n.table-wrap { overflow-x: auto; }\ntable { width: 100%; border-collapse: collapse; font-size: 14px; }\nth { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);\n  padding: 8px; border-bottom: 1px solid var(--line); }\ntd { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }\ntd input { padding: 7px 10px; }\ntr.changed td { background: #f3f6fe; }\n.code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }\n.actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }\n.msg { padding: 10px 14px; border-radius: 6px; margin-top: 16px; font-size: 14px; }\n.msg.ok { background: var(--ok-bg); color: var(--ok); }\n.msg.err { background: var(--err-bg); color: var(--err); }\n.hidden { display: none !important; }\n.note { background: #f1f4fb; border-left: 3px solid var(--accent); padding: 10px 14px; font-size: 14px; margin-bottom: 16px; }\n</style>\n</head>\n<body>\n<div class=\"wrap\">\n  <header>\n    <h1>Deployment Costs Admin</h1>\n    <p>Northwind Energy &middot; maintain the BU contacts and the recipients of each report.</p>\n  </header>\n\n  <section class=\"card\" id=\"loginCard\">\n    <h2>Log in</h2>\n    <p class=\"hint\">Use your admin account. Sessions expire after 30 minutes.</p>\n    <form id=\"loginForm\">\n      <div class=\"field\"><label for=\"user\">Username</label><input type=\"text\" id=\"user\" autocomplete=\"username\" required></div>\n      <div class=\"field\"><label for=\"pass\">Password</label><input type=\"password\" id=\"pass\" autocomplete=\"current-password\" required></div>\n      <button type=\"submit\" id=\"loginBtn\">Log in</button>\n    </form>\n    <div id=\"loginMsg\" class=\"msg hidden\"></div>\n  </section>\n\n  <section class=\"card hidden\" id=\"appCard\">\n    <div class=\"tabs\" role=\"tablist\">\n      <button role=\"tab\" aria-selected=\"true\" data-tab=\"contacts\">BU contacts</button>\n      <button role=\"tab\" aria-selected=\"false\" data-tab=\"recipients\">Email recipients</button>\n      <button role=\"tab\" aria-selected=\"false\" data-tab=\"upload\">Replace from XLSX</button>\n    </div>\n\n    <div data-panel=\"contacts\">\n      <div class=\"note\">BU 4100 can list two contacts as \"First / Second\". Rows from division RD go to the first contact, every other BU 4100 row goes to the second.</div>\n      <div class=\"table-wrap\"><table><thead><tr><th>BU code</th><th>BU label</th><th>Contact</th></tr></thead><tbody id=\"contactRows\"></tbody></table></div>\n      <div class=\"actions\"><span class=\"hint\" id=\"contactCount\"></span><button id=\"saveContacts\">Save contacts</button></div>\n    </div>\n\n    <div data-panel=\"recipients\" class=\"hidden\">\n      <p class=\"hint\">Separate several addresses with a semicolon.</p>\n      <div class=\"table-wrap\"><table><thead><tr><th>Email</th><th>Recipients</th></tr></thead><tbody id=\"recipientRows\"></tbody></table></div>\n      <div class=\"actions\"><span></span><button id=\"saveRecipients\">Save recipients</button></div>\n    </div>\n\n    <div data-panel=\"upload\" class=\"hidden\">\n      <p class=\"hint\">Replaces the whole BU contact list. The file needs the columns <b>BU Code</b>, <b>Contact</b> and <b>BU Label</b>, with each BU code only once.</p>\n      <div class=\"field\"><label for=\"file\">Contacts file (.xlsx)</label><input type=\"file\" id=\"file\" accept=\".xlsx\"></div>\n      <button id=\"uploadBtn\">Replace contacts</button>\n    </div>\n\n    <div id=\"appMsg\" class=\"msg hidden\"></div>\n    <div class=\"actions\"><span></span><button class=\"ghost\" id=\"logout\">Log out</button></div>\n  </section>\n</div>\n\n<script>\nconst DATA = __DATA__;\nconst q = (id) => document.getElementById(id);\nconst base = location.pathname.replace(/\\/$/, '');\nconst AUTH = base.replace(/deploy-cost-admin$/, 'deploy-cost-auth');\nconst UPDATE = base.replace(/deploy-cost-admin$/, 'deploy-cost-update');\nlet token = '';\n\nconst esc = (v) => String(v == null ? '' : v).replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n\nfunction show(el, text, ok) {\n  el.textContent = text;\n  el.className = 'msg ' + (ok ? 'ok' : 'err');\n}\n\nasync function sha256(text) {\n  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));\n  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');\n}\n\nfunction renderContacts() {\n  const rows = DATA.contacts.slice().sort((a, b) => String(a.BU_Code).localeCompare(String(b.BU_Code), undefined, { numeric: true }));\n  q('contactRows').innerHTML = rows.map((r) =>\n    '<tr data-bu=\"' + esc(r.BU_Code) + '\" data-orig=\"' + esc(r.Contact) + '\">' +\n    '<td class=\"code\">' + esc(r.BU_Code) + '</td><td>' + esc(r.BU_Label) + '</td>' +\n    '<td><input type=\"text\" aria-label=\"Contact for BU ' + esc(r.BU_Code) + '\" value=\"' + esc(r.Contact) + '\"></td></tr>'\n  ).join('');\n  q('contactCount').textContent = rows.length + ' business units';\n}\n\nfunction renderRecipients() {\n  q('recipientRows').innerHTML = DATA.recipients.map((r) =>\n    '<tr data-type=\"' + esc(r.Email_Type) + '\" data-orig=\"' + esc(r.Recipients) + '\">' +\n    '<td>' + esc(r.Email_Type) + '</td>' +\n    '<td><input type=\"text\" aria-label=\"Recipients for ' + esc(r.Email_Type) + '\" value=\"' + esc(r.Recipients) + '\"></td></tr>'\n  ).join('');\n}\n\n// Highlight edited rows so it is clear what will be saved\ndocument.addEventListener('input', (e) => {\n  const tr = e.target.closest('tr[data-orig]');\n  if (tr) tr.classList.toggle('changed', e.target.value.trim() !== tr.dataset.orig);\n});\n\ndocument.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => {\n  document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));\n  document.querySelectorAll('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== btn.dataset.tab));\n  q('appMsg').className = 'msg hidden';\n}));\n\nq('loginForm').addEventListener('submit', async (e) => {\n  e.preventDefault();\n  const btn = q('loginBtn');\n  btn.disabled = true; btn.textContent = 'Logging in...';\n  try {\n    token = crypto.randomUUID();\n    const res = await fetch(AUTH, {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({ username: q('user').value.trim(), passwordHash: await sha256(q('pass').value), token }),\n    });\n    const out = await res.json().catch(() => ({}));\n    if (!res.ok || !out.authorized) throw new Error(out.message || 'Username or password not recognised.');\n    q('loginCard').classList.add('hidden');\n    q('appCard').classList.remove('hidden');\n    renderContacts();\n    renderRecipients();\n  } catch (err) {\n    token = '';\n    show(q('loginMsg'), err.message, false);\n  } finally {\n    btn.disabled = false; btn.textContent = 'Log in';\n  }\n});\n\nasync function send(body, isForm) {\n  const res = await fetch(UPDATE, isForm\n    ? { method: 'POST', body }\n    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, token }) });\n  const out = await res.json().catch(() => ({}));\n  if (res.status === 401) {\n    q('appCard').classList.add('hidden');\n    q('loginCard').classList.remove('hidden');\n    show(q('loginMsg'), out.message || 'Your session expired. Log in again.', false);\n    throw new Error('session');\n  }\n  if (!res.ok || out.success === false) throw new Error(out.message || 'The update could not be saved. Try again.');\n  return out;\n}\n\nasync function withButton(btn, label, fn) {\n  const text = btn.textContent;\n  btn.disabled = true; btn.textContent = label;\n  try { await fn(); } catch (err) { if (err.message !== 'session') show(q('appMsg'), err.message, false); }\n  finally { btn.disabled = false; btn.textContent = text; }\n}\n\nq('saveContacts').addEventListener('click', () => withButton(q('saveContacts'), 'Saving...', async () => {\n  const rows = Array.from(document.querySelectorAll('#contactRows tr.changed')).map((tr) => ({\n    bu: tr.dataset.bu, contact: tr.querySelector('input').value.trim(),\n  }));\n  if (!rows.length) return show(q('appMsg'), 'No contact was changed.', false);\n  if (rows.some((r) => !r.contact)) return show(q('appMsg'), 'A contact cannot be empty.', false);\n  await send({ action: 'update_bus', rows });\n  rows.forEach((r) => { DATA.contacts.find((c) => String(c.BU_Code) === r.bu).Contact = r.contact; });\n  renderContacts();\n  show(q('appMsg'), rows.length + ' contact(s) saved.', true);\n}));\n\nq('saveRecipients').addEventListener('click', () => withButton(q('saveRecipients'), 'Saving...', async () => {\n  const rows = Array.from(document.querySelectorAll('#recipientRows tr.changed')).map((tr) => ({\n    Email_Type: tr.dataset.type, Recipients: tr.querySelector('input').value.trim(),\n  }));\n  if (!rows.length) return show(q('appMsg'), 'No recipient list was changed.', false);\n  await send({ action: 'update_recipients', rows });\n  rows.forEach((r) => { DATA.recipients.find((x) => x.Email_Type === r.Email_Type).Recipients = r.Recipients; });\n  renderRecipients();\n  show(q('appMsg'), 'Recipients saved.', true);\n}));\n\nq('uploadBtn').addEventListener('click', () => withButton(q('uploadBtn'), 'Uploading...', async () => {\n  const file = q('file').files[0];\n  if (!file) return show(q('appMsg'), 'Choose an .xlsx file first.', false);\n  const form = new FormData();\n  form.append('token', token);\n  form.append('action', 'replace_contacts');\n  form.append('data', file);\n  const out = await send(form, true);\n  show(q('appMsg'), 'Contact list replaced (' + (out.rows || 'all') + ' rows). Reload the page to see it.', true);\n}));\n\nq('logout').addEventListener('click', () => location.reload());\n</script>\n</body>\n</html>`;\n\nreturn [{ json: { html: PAGE.replace('__DATA__', () => data) } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -144,
+        1936
+      ],
+      "id": "dfc4bebe-86cd-43b9-b821-0f56b4ea7ae3",
+      "name": "Build Admin Page"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.html }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        96,
+        1936
+      ],
+      "id": "9258eb41-0c2a-4b1e-baa0-03ba6fc3715d",
+      "name": "Respond with Page"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_SESSIONS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Admin Sessions"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        304,
+        1936
+      ],
+      "id": "decaf6f9-f39e-4e2c-895a-3dd20b7e0286",
+      "name": "Get Sessions (Cleanup)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sessions whose expiry time has passed\nconst now = Date.now();\nreturn $input.all().filter((item) => {\n  const expiresAt = Date.parse(item.json.ExpiresAt);\n  return Number.isFinite(expiresAt) && expiresAt <= now;\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        1936
+      ],
+      "id": "cbf8c3fd-8181-4912-ace6-5b7703e4e0bd",
+      "name": "Filter Expired Sessions"
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_SESSIONS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Admin Sessions"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "Token",
+              "keyValue": "={{ $json.Token }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        1936
+      ],
+      "id": "4c513384-283c-4cd0-bdc7-103631905d00",
+      "name": "Delete Expired Sessions"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "deploy-cost-auth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1152,
+        2528
+      ],
+      "id": "f9924cab-c244-4f30-b64b-41975ec3b212",
+      "name": "Login (POST)",
+      "webhookId": "185c93cb-2a67-4535-b3ec-01a5a6f81443"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_USERS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Admin Users"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -896,
+        2528
+      ],
+      "id": "d2e70950-9806-4b38-8b28-8d6d13eeddac",
+      "name": "Get Admin Users"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The page sends a SHA-256 hash of the password and a random session token\nconst body = $('Login (POST)').first().json.body || {};\nconst user = $input.all().map((i) => i.json).find((u) =>\n  String(u.Username || '').toLowerCase() === String(body.username || '').toLowerCase() &&\n  String(u.PasswordHash || '') === String(body.passwordHash || '') &&\n  (u.Active === true || String(u.Active).toLowerCase() === 'true')\n);\n\nif (!user || !body.token) {\n  return [{ json: { authorized: false, message: 'Username or password not recognised.' } }];\n}\nreturn [{ json: {\n  authorized: true,\n  Username: user.Username,\n  Token: body.token,\n  ExpiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),\n} }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -656,
+        2528
+      ],
+      "id": "1650a70f-e741-4257-adf9-d66500194456",
+      "name": "Validate Login"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "791c5494-3680-446d-a61a-defde41804dd",
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -400,
+        2528
+      ],
+      "id": "f6e273ac-ab06-4e79-a8b2-ff91cce58c8e",
+      "name": "Login OK?"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_SESSIONS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Admin Sessions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Token": "={{ $json.Token }}",
+            "Username": "={{ $json.Username }}",
+            "ExpiresAt": "={{ $json.ExpiresAt }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Token",
+              "displayName": "Token",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Username",
+              "displayName": "Username",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "ExpiresAt",
+              "displayName": "ExpiresAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "optimizeBulk": true
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -144,
+        2448
+      ],
+      "id": "77910ff8-2a90-4b29-a587-8c4a8d14d8f6",
+      "name": "Create Session"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { authorized: true } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        96,
+        2448
+      ],
+      "id": "ce99883a-beb6-4a9b-9cd0-77799554bf5a",
+      "name": "Respond Login OK"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { authorized: false, message: $json.message } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -144,
+        2624
+      ],
+      "id": "1dc4fd79-4f51-40e8-8a38-bb334d76e0ae",
+      "name": "Respond Login Denied"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "deploy-cost-update",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1152,
+        3104
+      ],
+      "id": "8202b27b-b531-4aca-ac78-305ffb5b560f",
+      "name": "Update (POST)",
+      "webhookId": "88812d1e-52cd-4fb9-bdd6-a59e41dcc1aa"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_SESSIONS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Admin Sessions"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -896,
+        3104
+      ],
+      "id": "79b24363-07c0-46c0-bb14-16153661da61",
+      "name": "Get Sessions (Auth)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Works for JSON requests and for the multipart XLSX upload (the file stays on the item)\nconst req = $('Update (POST)').first();\nconst body = req.json.body || {};\nconst token = body.token || '';\nconst session = $input.all().map((i) => i.json)\n  .find((s) => token && s.Token === token && new Date(s.ExpiresAt).getTime() > Date.now());\n\nreturn [{\n  json: { authorized: !!session, action: body.action || '', body, Username: session?.Username || '' },\n  binary: req.binary,\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -656,
+        3104
+      ],
+      "id": "6e5de9bf-029d-4e08-ad22-9a9a695598da",
+      "name": "Validate Session"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2229214d-10cb-400c-85a3-534516201c78",
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -400,
+        3104
+      ],
+      "id": "9a11142a-e2c0-42d5-9e88-d37171360170",
+      "name": "Session OK?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "30c3e2be-a720-4142-8cf9-ceea838c6db5",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "update_bus",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -144,
+        2992
+      ],
+      "id": "45745a40-1b35-4405-86f2-bc9e31be03ba",
+      "name": "Action Is Update BUs?"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $json.body?.rows || [];\nif (!Array.isArray(rows) || rows.length === 0) throw new Error('No BU changes received.');\n\nreturn rows.map((r) => {\n  const bu = String(r.bu || '').trim();\n  const contact = String(r.contact || '').trim();\n  if (!bu || !contact) throw new Error('BU code and contact are required.');\n  return { json: { BU_Code: bu, Contact: contact } };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        96,
+        2896
+      ],
+      "id": "1190b097-47d2-4c92-9c77-c6b2750bb0e7",
+      "name": "Expand BU Updates"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_BU_CONTACTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "BU Contacts"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "BU_Code",
+              "keyValue": "={{ $json.BU_Code }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Contact": "={{ $json.Contact }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Contact",
+              "displayName": "Contact",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        368,
+        2896
+      ],
+      "id": "df40d366-dd48-4c54-97de-9d170f12cc5e",
+      "name": "Update BU Contact"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        624,
+        2896
+      ],
+      "id": "cf393ae1-a9d7-4f0f-9bcf-215168419a16",
+      "name": "Respond BUs Updated"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8aa0f8e6-74d1-49a2-9737-ca79bab890e1",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "update_recipients",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        96,
+        3104
+      ],
+      "id": "c03a14fc-1cfb-4696-a087-eeaccf3dfbec",
+      "name": "Action Is Update Recipients?"
+    },
+    {
+      "parameters": {
+        "jsCode": "return ($json.body?.rows || []).map((r) => ({\n  json: { Email_Type: String(r.Email_Type || '').trim(), Recipients: String(r.Recipients || '').trim() },\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        352,
+        3040
+      ],
+      "id": "8127c893-4923-4a4d-a665-af3e0f4c8707",
+      "name": "Expand Recipient Updates"
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_RECIPIENTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "Email Recipients"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "Email_Type",
+              "keyValue": "={{ $json.Email_Type }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Email_Type": "={{ $json.Email_Type }}",
+            "Recipients": "={{ $json.Recipients }}"
+          },
+          "matchingColumns": [
+            "Email_Type"
+          ],
+          "schema": [
+            {
+              "id": "Email_Type",
+              "displayName": "Email_Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Recipients",
+              "displayName": "Recipients",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        592,
+        3040
+      ],
+      "id": "1e85d78d-c4f5-414c-91f8-276cb188ceb9",
+      "name": "Upsert Recipients"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        848,
+        3040
+      ],
+      "id": "c54de198-554b-407d-84e5-36327f4d1fe1",
+      "name": "Respond Recipients Updated"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e94d29b8-9854-4eca-b3ad-350fee75a605",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "replace_contacts",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        352,
+        3248
+      ],
+      "id": "9cca877a-1653-4c8d-bf54-4c1d48047c26",
+      "name": "Action Is Replace Contacts?"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "headerRow": true
+        }
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        592,
+        3200
+      ],
+      "id": "0a0162c0-67a3-45a4-98ff-dc0afa1546c4",
+      "name": "Read Uploaded XLSX"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The upload replaces the whole contact list, so it is checked before anything is deleted\nconst REQUIRED = ['BU Code', 'Contact', 'BU Label'];\nconst rows = $input.all().map((i) => i.json);\nif (!rows.length) throw new Error('The file has no rows.');\n\nfor (const col of REQUIRED) {\n  if (!(col in rows[0])) throw new Error(`Missing required column: ${col}`);\n}\n\nconst seen = new Set();\nreturn rows.map((r) => {\n  const bu = String(r['BU Code'] ?? '').trim();\n  if (!bu) throw new Error('Every row needs a BU Code.');\n  if (seen.has(bu)) throw new Error(`BU Code listed twice: ${bu}`);\n  seen.add(bu);\n  return { json: { BU_Code: bu, Contact: String(r.Contact ?? '').trim(), BU_Label: String(r['BU Label'] ?? '').trim() } };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        848,
+        3200
+      ],
+      "id": "2a4c5fc9-7262-435e-8657-dd379b63cb5c",
+      "name": "Validate XLSX"
+    },
+    {
+      "parameters": {
+        "resource": "table",
+        "operation": "clear",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_BU_CONTACTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "BU Contacts"
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1104,
+        3200
+      ],
+      "id": "48a478f2-0406-47c2-b716-7e585be4b255",
+      "name": "Clear BU Contacts"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Clear BU Contacts\" outputs one item, so pick the validated rows up again\nreturn $('Validate XLSX').all().map((i) => ({ json: i.json }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        3200
+      ],
+      "id": "8b442f5c-6b5c-491b-ae96-f4b0ea1f228f",
+      "name": "Restore Validated Rows"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_BU_CONTACTS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "BU Contacts"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "BU_Code": "={{ $json.BU_Code }}",
+            "Contact": "={{ $json.Contact }}",
+            "BU_Label": "={{ $json.BU_Label }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "BU_Code",
+              "displayName": "BU_Code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Contact",
+              "displayName": "Contact",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "BU_Label",
+              "displayName": "BU_Label",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "optimizeBulk": true
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1600,
+        3200
+      ],
+      "id": "14329bb3-cd43-4a62-9b47-35f141bc68b5",
+      "name": "Insert BU Contacts"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, rows: $('Validate XLSX').all().length } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1856,
+        3200
+      ],
+      "id": "6e5d712b-aab5-4503-b5a8-c10bf420e5dd",
+      "name": "Respond Contacts Replaced"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: false, message: 'Unknown action.' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        592,
+        3392
+      ],
+      "id": "ab803924-6410-4c60-9ab5-6e4c3b34d25d",
+      "name": "Respond Invalid Action"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: false, message: 'Your session expired. Log in again.' } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -144,
+        3392
+      ],
+      "id": "7cbc855b-64ba-4645-9496-2adb994d9bb2",
+      "name": "Respond Session Denied"
+    },
+    {
+      "parameters": {
+        "content": "## Deployment Costs Report (portfolio version)\nFictional company: **Northwind Energy**. Every month, People Operations sends each cost owner the deployment costs of the field engineers they are responsible for.\n\n**What it automates**\n- Loads two ERP exports that arrive by email (deployments + cost lines) into n8n Data Tables\n- Joins them by engineer and by business unit, applies a contact rule and builds one report table\n- Emails a global report, one file per cost owner and the source data\n- Serves a small admin page (login + sessions) to maintain contacts and recipients\n\n**Before importing:** create the 8 Data Tables listed in the README, replace every `REPLACE_WITH_..._TABLE_ID`, and select your own Outlook credential on the Outlook nodes.",
+        "height": 400,
+        "width": 680,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1216,
+        -1184
+      ],
+      "id": "2dee0d9a-3860-4c56-9b25-f8a819586107",
+      "name": "Sticky Note 1"
+    },
+    {
+      "parameters": {
+        "content": "### Flows\n1. **ERP Deployments** email (subject \"ERP Export - Deployments\") replaces the Deployments table.\n2. **ERP Cost Lines** email (subject \"ERP Export - Cost Lines\") replaces the Cost Lines table.\n3. **Monthly schedule** (day 3, 08:00) or a **manual run** email (subject \"n8n Run - Deployment Costs\") checks that both tables were loaded today.\n4. If they were, the report is built and three kinds of email go out. If not, the failure recipients are told which export is missing.\n5. **Admin page** at `/webhook/deploy-cost-admin`.\n\nCost note: the Outlook triggers poll every minute with a server-side filter, so a poll that finds nothing does not start an execution.",
+        "height": 400,
+        "width": 640
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -512,
+        -1184
+      ],
+      "id": "bc919126-ee45-426c-893d-89b160c83030",
+      "name": "Sticky Note 2"
+    },
+    {
+      "parameters": {
+        "content": "## ERP Deployments ingestion\nKeeps the newest email, replaces the table, maps headers to columns, normalises dates to yyyy-MM-dd and drops header/total lines.",
+        "height": 448,
+        "width": 1440,
+        "color": "#2C3D54"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1216,
+        -800
+      ],
+      "id": "204b943f-d7f9-48a9-93e8-18060514093d",
+      "name": "Sticky Note 3"
+    },
+    {
+      "parameters": {
+        "content": "## ERP Cost Lines ingestion\n\"Read Raw Data\" stays on so amounts with a decimal comma are not misread. Subtotal lines (cost code starting with *) are dropped.",
+        "height": 448,
+        "width": 1440,
+        "color": "#2C3D54"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1216,
+        -336
+      ],
+      "id": "426d7874-8ba7-43e7-8d62-f405dfbc7ab5",
+      "name": "Sticky Note 4"
+    },
+    {
+      "parameters": {
+        "content": "## Start\nMonthly schedule, or a manual run email after a failure.",
+        "height": 352,
+        "width": 256,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1216,
+        624
+      ],
+      "id": "52230350-92b6-4b55-a205-446466839872",
+      "name": "Sticky Note 5"
+    },
+    {
+      "parameters": {
+        "content": "## Freshness check\nBoth ERP exports must have landed today, otherwise the report would mix months.",
+        "height": 400,
+        "width": 768,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -928,
+        736
+      ],
+      "id": "b7f57a15-d931-4e4c-ad82-172d3bd44dc9",
+      "name": "Sticky Note 6"
+    },
+    {
+      "parameters": {
+        "content": "Manual run gets an acknowledgement email",
+        "height": 368,
+        "width": 512,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1216,
+        1008
+      ],
+      "id": "f6ed8465-2a56-4468-acf2-1223918a6730",
+      "name": "Sticky Note 7"
+    },
+    {
+      "parameters": {
+        "content": "## Failure alert\nTells the \"Processing Failure\" recipients which export is missing and how to re-run.",
+        "height": 352,
+        "width": 768,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -32,
+        1056
+      ],
+      "id": "6cfdd660-d564-4bfa-84db-a89695422995",
+      "name": "Sticky Note 8"
+    },
+    {
+      "parameters": {
+        "content": "## Join cost lines with deployments (by Engineer ID)",
+        "height": 448,
+        "width": 720,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -32,
+        576
+      ],
+      "id": "ff1bfee2-325f-4de3-be58-1d997194052a",
+      "name": "Sticky Note 9"
+    },
+    {
+      "parameters": {
+        "content": "## Add the BU contact\nBU 4100 splits \"First / Second\" contacts by division.",
+        "height": 448,
+        "width": 576,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        704,
+        576
+      ],
+      "id": "461fa54b-22c1-4f7d-89b9-d0f8003d6551",
+      "name": "Sticky Note 10"
+    },
+    {
+      "parameters": {
+        "content": "## Final report table",
+        "height": 448,
+        "width": 480,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        576
+      ],
+      "id": "4606f6f9-6644-493b-828c-e3b6cd7570ab",
+      "name": "Sticky Note 11"
+    },
+    {
+      "parameters": {
+        "content": "## Global report\nOne XLSX with every row, to the \"Global Report\" recipients.",
+        "height": 512,
+        "width": 944,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1776,
+        240
+      ],
+      "id": "4961c09a-461b-4891-9259-cc3dc471549b",
+      "name": "Sticky Note 12"
+    },
+    {
+      "parameters": {
+        "content": "## Queue each contact once, then loop",
+        "height": 368,
+        "width": 944,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1776,
+        800
+      ],
+      "id": "48155b5f-d685-44ee-b689-6f76dfd03ba7",
+      "name": "Sticky Note 13"
+    },
+    {
+      "parameters": {
+        "content": "## One email per contact\nEach contact gets only their own rows; the contact leaves the queue after the email is sent.",
+        "height": 480,
+        "width": 1904,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2320,
+        1232
+      ],
+      "id": "4e8d4c2e-9660-4c69-a5af-7fd59030acc2",
+      "name": "Sticky Note 14"
+    },
+    {
+      "parameters": {
+        "content": "## Source data report\nAfter the loop ends: the three tables used, as XLSX, to the \"Source Data Report\" recipients.",
+        "height": 720,
+        "width": 1600,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2944,
+        304
+      ],
+      "id": "913119ee-a8d6-4556-b075-90bbf820ac93",
+      "name": "Sticky Note 15"
+    },
+    {
+      "parameters": {
+        "content": "## Admin page\nServes the page with current data, then deletes expired sessions.",
+        "height": 560,
+        "width": 2128,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1232,
+        1680
+      ],
+      "id": "fb76e90a-5b9d-42b9-947d-2f7e055606f9",
+      "name": "Sticky Note 16"
+    },
+    {
+      "parameters": {
+        "content": "## Login\nPassword is hashed in the browser (SHA-256); a 30-minute session token is stored.",
+        "height": 496,
+        "width": 1600,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1232,
+        2304
+      ],
+      "id": "19834c93-6d93-4faa-9b8f-d3cf91760999",
+      "name": "Sticky Note 17"
+    },
+    {
+      "parameters": {
+        "content": "## Updates\nEvery change needs a valid session: edit BU contacts, edit recipients, or replace the whole contact list from an XLSX (validated before anything is deleted).",
+        "height": 752,
+        "width": 3360,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1232,
+        2848
+      ],
+      "id": "87033785-a03b-4fe8-b34f-ae467241513d",
+      "name": "Sticky Note 18"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "ERP Deployments Email Trigger": {
+      "main": [
+        [
+          {
+            "node": "Keep Newest Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep Newest Email": {
+      "main": [
+        [
+          {
+            "node": "Clear Deployments Table",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read Deployments File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Deployments File": {
+      "main": [
+        [
+          {
+            "node": "Clean Deployment Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Deployment Rows": {
+      "main": [
+        [
+          {
+            "node": "Remove Duplicate Engineers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove Duplicate Engineers": {
+      "main": [
+        [
+          {
+            "node": "Insert Deployments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ERP Cost Lines Email Trigger": {
+      "main": [
+        [
+          {
+            "node": "Keep Newest Email (Cost Lines)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep Newest Email (Cost Lines)": {
+      "main": [
+        [
+          {
+            "node": "Clear Cost Lines Table",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read Cost Lines File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Cost Lines File": {
+      "main": [
+        [
+          {
+            "node": "Clean Cost Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Cost Rows": {
+      "main": [
+        [
+          {
+            "node": "Remove Duplicate Cost Lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove Duplicate Cost Lines": {
+      "main": [
+        [
+          {
+            "node": "Insert Cost Lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monthly Schedule (Day 3, 08:00)": {
+      "main": [
+        [
+          {
+            "node": "Get Deployments (Freshness)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Cost Lines (Freshness)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Run Email Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get Deployments (Freshness)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Cost Lines (Freshness)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Run Acknowledgement",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Deployments (Freshness)": {
+      "main": [
+        [
+          {
+            "node": "Wait for Both Tables",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Cost Lines (Freshness)": {
+      "main": [
+        [
+          {
+            "node": "Wait for Both Tables",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for Both Tables": {
+      "main": [
+        [
+          {
+            "node": "Check Tables Updated Today",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Tables Updated Today": {
+      "main": [
+        [
+          {
+            "node": "Tables Updated Today?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tables Updated Today?": {
+      "main": [
+        [
+          {
+            "node": "Clear Final Table",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Failure Recipients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Failure Recipients": {
+      "main": [
+        [
+          {
+            "node": "Send Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Final Table": {
+      "main": [
+        [
+          {
+            "node": "Load Cost Lines",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Load Deployments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Cost Lines": {
+      "main": [
+        [
+          {
+            "node": "Join by Engineer ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Deployments": {
+      "main": [
+        [
+          {
+            "node": "Join by Engineer ID",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Join by Engineer ID": {
+      "main": [
+        [
+          {
+            "node": "Load BU Contacts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Join by Business Unit",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Load BU Contacts": {
+      "main": [
+        [
+          {
+            "node": "Join by Business Unit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Join by Business Unit": {
+      "main": [
+        [
+          {
+            "node": "Apply BU 4100 Contact Rule",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply BU 4100 Contact Rule": {
+      "main": [
+        [
+          {
+            "node": "Insert Final Table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Final Table": {
+      "main": [
+        [
+          {
+            "node": "Strip Metadata (Global Report)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Queue Unique Contacts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Global Report Recipients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Strip Metadata (Global Report)": {
+      "main": [
+        [
+          {
+            "node": "Create Global Report XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Global Report XLSX": {
+      "main": [
+        [
+          {
+            "node": "Sync Global Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Global Report Recipients": {
+      "main": [
+        [
+          {
+            "node": "Sync Global Report",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Sync Global Report": {
+      "main": [
+        [
+          {
+            "node": "Build Global Report Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Global Report Email": {
+      "main": [
+        [
+          {
+            "node": "Send Global Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Unique Contacts": {
+      "main": [
+        [
+          {
+            "node": "Get Contact Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Contact Queue": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Contacts": {
+      "main": [
+        [
+          {
+            "node": "Start Source Data Export",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Take One Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Take One Contact": {
+      "main": [
+        [
+          {
+            "node": "Get Rows for Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Rows for Contact": {
+      "main": [
+        [
+          {
+            "node": "Strip Metadata (Contact File)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Strip Metadata (Contact File)": {
+      "main": [
+        [
+          {
+            "node": "Create Contact XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Contact XLSX": {
+      "main": [
+        [
+          {
+            "node": "Get Contact Report Recipients",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Rename Contact File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rename Contact File": {
+      "main": [
+        [
+          {
+            "node": "Sync Contact Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Contact Report Recipients": {
+      "main": [
+        [
+          {
+            "node": "Sync Contact Report",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Sync Contact Report": {
+      "main": [
+        [
+          {
+            "node": "Build Contact Report Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Contact Report Email": {
+      "main": [
+        [
+          {
+            "node": "Send Contact Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Contact Report": {
+      "main": [
+        [
+          {
+            "node": "Dequeue Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dequeue Contact": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Source Data Export": {
+      "main": [
+        [
+          {
+            "node": "Export BU Contacts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Export Deployments",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Export Cost Lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Export BU Contacts": {
+      "main": [
+        [
+          {
+            "node": "Strip Metadata (BU Contacts)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Strip Metadata (BU Contacts)": {
+      "main": [
+        [
+          {
+            "node": "Contacts XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contacts XLSX": {
+      "main": [
+        [
+          {
+            "node": "Wait for All Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Export Deployments": {
+      "main": [
+        [
+          {
+            "node": "Strip Metadata (Deployments)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Strip Metadata (Deployments)": {
+      "main": [
+        [
+          {
+            "node": "Deployments XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deployments XLSX": {
+      "main": [
+        [
+          {
+            "node": "Wait for All Files",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Export Cost Lines": {
+      "main": [
+        [
+          {
+            "node": "Strip Metadata (Cost Lines)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Strip Metadata (Cost Lines)": {
+      "main": [
+        [
+          {
+            "node": "Cost Lines XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cost Lines XLSX": {
+      "main": [
+        [
+          {
+            "node": "Wait for All Files",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for All Files": {
+      "main": [
+        [
+          {
+            "node": "Combine Files",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Source Data Recipients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine Files": {
+      "main": [
+        [
+          {
+            "node": "Sync Source Data Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Source Data Recipients": {
+      "main": [
+        [
+          {
+            "node": "Sync Source Data Report",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Sync Source Data Report": {
+      "main": [
+        [
+          {
+            "node": "Build Source Data Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Source Data Email": {
+      "main": [
+        [
+          {
+            "node": "Send Source Data Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Admin Page (GET)": {
+      "main": [
+        [
+          {
+            "node": "Get BU Contacts (Admin)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Recipients (Admin)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get BU Contacts (Admin)": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Recipients (Admin)": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Recipients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Contacts": {
+      "main": [
+        [
+          {
+            "node": "Combine Admin Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Recipients": {
+      "main": [
+        [
+          {
+            "node": "Combine Admin Data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Combine Admin Data": {
+      "main": [
+        [
+          {
+            "node": "Build Admin Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Admin Page": {
+      "main": [
+        [
+          {
+            "node": "Respond with Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond with Page": {
+      "main": [
+        [
+          {
+            "node": "Get Sessions (Cleanup)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Sessions (Cleanup)": {
+      "main": [
+        [
+          {
+            "node": "Filter Expired Sessions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Expired Sessions": {
+      "main": [
+        [
+          {
+            "node": "Delete Expired Sessions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Login (POST)": {
+      "main": [
+        [
+          {
+            "node": "Get Admin Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Admin Users": {
+      "main": [
+        [
+          {
+            "node": "Validate Login",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Login": {
+      "main": [
+        [
+          {
+            "node": "Login OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Login OK?": {
+      "main": [
+        [
+          {
+            "node": "Create Session",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Login Denied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Session": {
+      "main": [
+        [
+          {
+            "node": "Respond Login OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update (POST)": {
+      "main": [
+        [
+          {
+            "node": "Get Sessions (Auth)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Sessions (Auth)": {
+      "main": [
+        [
+          {
+            "node": "Validate Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Session": {
+      "main": [
+        [
+          {
+            "node": "Session OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Session OK?": {
+      "main": [
+        [
+          {
+            "node": "Action Is Update BUs?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Session Denied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action Is Update BUs?": {
+      "main": [
+        [
+          {
+            "node": "Expand BU Updates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Action Is Update Recipients?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand BU Updates": {
+      "main": [
+        [
+          {
+            "node": "Update BU Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update BU Contact": {
+      "main": [
+        [
+          {
+            "node": "Respond BUs Updated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action Is Update Recipients?": {
+      "main": [
+        [
+          {
+            "node": "Expand Recipient Updates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Action Is Replace Contacts?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand Recipient Updates": {
+      "main": [
+        [
+          {
+            "node": "Upsert Recipients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Recipients": {
+      "main": [
+        [
+          {
+            "node": "Respond Recipients Updated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action Is Replace Contacts?": {
+      "main": [
+        [
+          {
+            "node": "Read Uploaded XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Uploaded XLSX": {
+      "main": [
+        [
+          {
+            "node": "Validate XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate XLSX": {
+      "main": [
+        [
+          {
+            "node": "Clear BU Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear BU Contacts": {
+      "main": [
+        [
+          {
+            "node": "Restore Validated Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Validated Rows": {
+      "main": [
+        [
+          {
+            "node": "Insert BU Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert BU Contacts": {
+      "main": [
+        [
+          {
+            "node": "Respond Contacts Replaced",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
